@@ -61,12 +61,20 @@ json.dump(pkg, open(path, "w"), indent=2)
 print(f"  {pkg['name']} {pkg['version']}")
 PY
 
+  # npm rejects a version that already exists with E403, and re-running a
+  # workflow for the same commit is routine here. Skip instead of failing.
+  ver="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["version"])' "$work/package/package.json")"
+  if npm view "$target@$ver" version --registry "$REGISTRY" >/dev/null 2>&1; then
+    echo "already published $target@$ver, skipping"
+    continue
+  fi
+
   out="$STAGE/$(basename "$tgz")"
   ( cd "$work/package" && npm pack --pack-destination "$STAGE" >/dev/null )
   packed="$(ls -t "$STAGE"/*.tgz | head -1)"
   [ "$packed" = "$out" ] || mv "$packed" "$out"
 
-  echo "publishing $target"
+  echo "publishing $target@$ver"
   npm publish "$out" --registry "$REGISTRY" --access public
 done
 

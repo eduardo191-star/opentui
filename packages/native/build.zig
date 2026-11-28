@@ -557,15 +557,18 @@ fn addYogaDependencies(b: *std.Build, module: *std.Build.Module, test_allocator:
     if (module.resolved_target.?.result.os.tag == .macos) flags = appendCFlags(b, flags, &.{"-DFLT_MAX=__FLT_MAX__"});
 
     if (module.resolved_target.?.result.abi.isAndroid()) {
-        // Zig bundles libc++ sources but cannot build them for Bionic, so Yoga
-        // links the NDK's static libc++ instead and the .so stays self-contained
-        // (no libc++_shared.so dependency to ship beside it).
+        // Zig bundles libc++ sources and headers, but neither builds for
+        // Bionic: its <bitset> pulls <stdexcept> -> <iosfwd> -> mbstate_t and
+        // the declaration does not resolve against bionic's time.h. Yoga
+        // therefore compiles against the NDK's libc++ headers and links the
+        // NDK's static archive, which keeps the .so self-contained.
         if (b.graph.environ_map.get("ANDROID_NDK_SYSROOT")) |sysroot| {
             const abi_dir = switch (module.resolved_target.?.result.cpu.arch) {
                 .aarch64 => "aarch64-linux-android",
                 .x86_64 => "x86_64-linux-android",
                 else => unreachable,
             };
+            module.addSystemIncludePath(.{ .cwd_relative = b.pathJoin(&.{ sysroot, "usr", "include", "c++", "v1" }) });
             module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ sysroot, "usr", "lib", abi_dir }) });
             module.linkSystemLibrary("c++_static", .{});
             module.linkSystemLibrary("c++abi", .{});
@@ -1168,6 +1171,10 @@ fn createLibraries(
         .root_module = module,
         .linkage = .static,
     });
+    // The static archive compiles the same C sources, so it needs the NDK
+    // sysroot too. Without it Zig falls back to its bundled glibc/musl headers
+    // and the compile fails on 'time.h'/'pthread.h' not found.
+    if (android_libc) |libc_file| static.setLibCFile(libc_file);
     shared.installHeader(b.path("include/opentui.h"), "opentui.h");
     static.installHeader(b.path("include/opentui.h"), "opentui.h");
     return .{ shared, static };

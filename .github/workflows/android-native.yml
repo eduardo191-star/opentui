@@ -93,6 +93,16 @@ jobs:
         shell: bash
         run: bash termux/ci/android-sdk.sh
 
+      - name: Install host CMake
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v cmake >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq cmake
+          fi
+          cmake --version | head -1
+
       - name: Verify toolchain
         shell: bash
         run: |
@@ -102,7 +112,8 @@ jobs:
           echo "sysroot=$ANDROID_NDK_SYSROOT"
           test -f "$ANDROID_NDK_SYSROOT/usr/lib/aarch64-linux-android/${ANDROID_API_LEVEL}/libc.so" || test -f "$ANDROID_NDK_SYSROOT/usr/lib/aarch64-linux-android/libc.so"
           test -d "$ANDROID_NDK_SYSROOT/usr/lib/x86_64-linux-android"
-          "$ANDROID_SDK_ROOT/cmake/${ANDROID_CMAKE_VERSION}/bin/cmake" --version
+          # cmake comes from the host distro: sdkmanager only ships x86_64 hosts.
+          cmake --version | head -1
 
       - name: Install workspace dependencies
         run: bun install

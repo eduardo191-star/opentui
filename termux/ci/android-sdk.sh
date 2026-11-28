@@ -54,8 +54,15 @@ PKGS=(
   "platform-tools"
   "platforms;android-$API"
   "ndk;$NDK_VERSION"
-  "cmake;$CMAKE_VERSION"
 )
+
+# sdkmanager's `cmake` package ships x86_64 host binaries only, which cannot
+# execute on an aarch64 runner. CMake is not needed to compile (Zig and the NDK
+# sysroot do the work), so on arm64 the native apt package is used instead.
+case "$(uname -m)" in
+  x86_64|amd64) PKGS+=("cmake;$CMAKE_VERSION") ;;
+  *) echo "→ skipping sdkmanager cmake (x86_64-only) on $(uname -m)" ;;
+esac
 
 # sdkmanager exits early once every licence is accepted, so `yes` dies of
 # SIGPIPE and pipefail turns that into a failure. Accept the licences without

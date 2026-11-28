@@ -242,6 +242,12 @@ export function trimNodeFFIOutputBytes(buffer: Uint8Array, length: number): Uint
   return new Uint8Array((buffer.buffer as ArrayBuffer).transferToFixedLength(length))
 }
 
+const MAX_SAFE_POINTER = BigInt(Number.MAX_SAFE_INTEGER)
+// Top-Byte Ignore: on aarch64 the hardware drops bits 56-63 of a user address,
+// so a tagged pointer and its untagged form dereference to the same bytes.
+const TBI_MASK = 0x00ff_ffff_ffff_ffffn
+const isAndroidAarch64 = process.platform === "android" && process.arch === "arm64"
+
 // Convert a bigint pointer to a number only when JavaScript can represent it
 // exactly. A rounded pointer would target the wrong address.
 function toSafeNumberPointer(pointer: bigint): number {
@@ -249,11 +255,23 @@ function toSafeNumberPointer(pointer: bigint): number {
     throw new Error(POINTER_NEGATIVE)
   }
 
-  if (pointer > BigInt(Number.MAX_SAFE_INTEGER)) {
+  let address = pointer
+  if (address > MAX_SAFE_POINTER) {
+    // Android's scudo allocator returns heap pointers tagged through TBI, such
+    // as 0xb400007146e3a4f0, which exceed Number.MAX_SAFE_INTEGER even though
+    // the address itself fits. Dropping the tag byte yields a number that the
+    // kernel resolves to the same memory (see anomalyco/opentui#1925).
+    if (isAndroidAarch64) {
+      const untagged = address & TBI_MASK
+      if (untagged <= MAX_SAFE_POINTER) address = untagged
+    }
+  }
+
+  if (address > MAX_SAFE_POINTER) {
     throw new Error(POINTER_UNSAFE)
   }
 
-  return Number(pointer)
+  return Number(address)
 }
 
 function toSafeBigIntPointer(pointer: number): bigint {

@@ -87,7 +87,7 @@ export const NativeAudioStreamCloseReason = NativeAudioStreamCloseReasonValue
 export type NativeAudioStreamCloseReason = NativeAudioStreamCloseReasonType
 export const NativeAudioStreamFormat = NativeAudioStreamFormatValue
 export type NativeAudioStreamFormat = NativeAudioStreamFormatType
-import { isBunfsPath } from "./lib/bunfs.js"
+import { isBunfsPath, normalizeBunfsPath } from "./lib/bunfs.js"
 import { resolveNativeLibraryPath } from "#opentui/runtime-assets"
 import { allocStruct } from "bun-ffi-structs"
 import { nativeSymbols, nativeCallbacks, nativeLayouts, nativeConstants } from "./native-abi.generated.js"
@@ -1091,6 +1091,14 @@ try {
   targetLibPath = await resolveNativeLibraryPath()
   if (isBunfsPath(targetLibPath)) {
     targetLibPath = targetLibPath.replace("../", "")
+  }
+  if (!existsSync(targetLibPath)) {
+    // In a compiled Bun binary a `with { type: "file" }` import can resolve to a
+    // path relative to the entry module ("./libopentui-<hash>.so") even though
+    // the bytes live at the embedded root. Retry against $bunfs/root before
+    // giving up, otherwise every compiled build fails to load the renderer.
+    const embedded = normalizeBunfsPath(targetLibPath)
+    if (existsSync(embedded)) targetLibPath = embedded
   }
   if (!existsSync(targetLibPath)) {
     throw new Error(`OpenTUI native library does not exist at ${JSON.stringify(targetLibPath)}`)

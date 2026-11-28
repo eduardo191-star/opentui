@@ -162,7 +162,20 @@ jobs:
         run: |
           set -euo pipefail
           tag="android-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+          gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$tag" artifacts/android/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "$tag — Bionic native libraries" \
             --notes "Android/Bionic aarch64 + x86_64 native libraries for @opentui/core (NDK $ANDROID_NDK_VERSION, API $ANDROID_API_LEVEL)."
+
+      - name: Publish to npm (@eduardo191labs)
+        if: ${{ inputs.publish_release }}
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+        run: |
+          set -euo pipefail
+          # npm reads the token from setup-node's .npmrc or NODE_AUTH_TOKEN.
+          echo "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}" > "$HOME/.npmrc"
+          bash termux/ci/publish-npm.sh

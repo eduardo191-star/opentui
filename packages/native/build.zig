@@ -78,6 +78,8 @@ fn androidLibCFile(b: *std.Build, query: std.Target.Query) !std.Build.LazyPath {
         \\include_dir={s}
         \\sys_include_dir={s}
         \\crt_dir={s}
+        \\msvc_lib_dir=
+        \\kernel32_lib_dir=
         \\cc_dir={s}
         \\darwin_sdk_dir=
         \\
@@ -515,10 +517,20 @@ fn addNativeAudioDependencies(
     addVideoDependencies(b, module, target, macos_sdk_path);
 
     if (isAndroidTarget(target)) {
-        // Bionic folds pthread/dl into libc; its NDK stubs keep the names.
-        // AAudio is loaded through dlopen, so only the standard stubs are
-        // linked, plus liblog for the OpenSL path's diagnostics.
-        module.linkSystemLibrary("pthread", .{});
+        // Bionic folds pthread into libc and ships no libpthread stub. The
+        // remaining stubs (m, dl, log) live in the per-API directory, so that
+        // path is added explicitly: Zig only searched the ABI root.
+        if (b.graph.environ_map.get("ANDROID_NDK_SYSROOT")) |sysroot| {
+            const abi_dir = switch (target.result.cpu.arch) {
+                .aarch64 => "aarch64-linux-android",
+                .x86_64 => "x86_64-linux-android",
+                else => unreachable,
+            };
+            const api = androidApiLevel(b, .{ .cpu_arch = target.result.cpu.arch, .os_tag = .linux });
+            const abi_lib = b.pathJoin(&.{ sysroot, "usr", "lib", abi_dir });
+            const api_lib = b.pathJoin(&.{ abi_lib, b.fmt("{d}", .{api}) });
+            module.addLibraryPath(.{ .cwd_relative = if (dirExists(b, api_lib)) api_lib else abi_lib });
+        }
         module.linkSystemLibrary("m", .{});
         module.linkSystemLibrary("dl", .{});
         module.linkSystemLibrary("log", .{});

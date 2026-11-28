@@ -9,7 +9,9 @@ import {
 } from "./platform/ffi.js"
 import { writeFile } from "./platform/runtime.js"
 import { isWorkerRuntime } from "./platform/worker.js"
-import { existsSync, writeFileSync } from "fs"
+import { existsSync, mkdirSync, writeFileSync } from "fs"
+import { tmpdir } from "node:os"
+import { basename, join } from "node:path"
 import {
   ATTRIBUTE_BASE_MASK,
   type CursorStyle,
@@ -1083,6 +1085,41 @@ export type EmbeddedTerminalMouse = {
   y: number
   anyButtonPressed?: boolean
 }
+// A compiled Bun binary exposes `with { type: "file" }` assets through
+// Bun.embeddedFiles, but the module that re-exports the path can still hand out
+// a path relative to the entrypoint ("./libopentui-<hash>.so"). dlopen needs a
+// path that exists, so match the basename against the embedded files and, when
+// Bun only exposes the bytes as a Blob, materialize them in a cache directory.
+async function resolveEmbeddedFile(requested: string): Promise<string | undefined> {
+  const bun = (globalThis as { Bun?: { embeddedFiles?: unknown; write?: unknown } }).Bun
+  const embedded = bun?.embeddedFiles
+  if (!Array.isArray(embedded)) return undefined
+
+  const wanted = basename(requested)
+  for (const entry of embedded as unknown[]) {
+    const name =
+      typeof entry === "string" ? basename(entry) : ((entry as { name?: string }).name ?? "")
+    if (name !== wanted) continue
+
+    if (typeof entry === "string") {
+      if (existsSync(entry)) return entry
+      continue
+    }
+
+    const blob = entry as Blob
+    if (typeof blob.size !== "number") continue
+
+    const dir = join(process.env.TMPDIR ?? tmpdir(), "opentui-embedded")
+    mkdirSync(dir, { recursive: true })
+    const dest = join(dir, wanted)
+    if (existsSync(dest)) return dest
+    await (bun as { write: (p: string, b: Blob) => Promise<unknown> }).write(dest, blob)
+    if (existsSync(dest)) return dest
+  }
+
+  return undefined
+}
+
 let targetLibPath: string | undefined
 let targetLibError: Error | undefined
 const targetLibSource = process.env.OPENTUI_LIB_PATH ? " (set by OPENTUI_LIB_PATH)" : ""
@@ -1095,10 +1132,15 @@ try {
   if (!existsSync(targetLibPath)) {
     // In a compiled Bun binary a `with { type: "file" }` import can resolve to a
     // path relative to the entry module ("./libopentui-<hash>.so") even though
-    // the bytes live at the embedded root. Retry against $bunfs/root before
-    // giving up, otherwise every compiled build fails to load the renderer.
+    // the bytes live in the executable. Try the embedded root, then ask Bun for
+    // the real embedded file, before giving up.
     const embedded = normalizeBunfsPath(targetLibPath)
-    if (existsSync(embedded)) targetLibPath = embedded
+    if (existsSync(embedded)) {
+      targetLibPath = embedded
+    } else {
+      const resolved = await resolveEmbeddedFile(targetLibPath)
+      if (resolved) targetLibPath = resolved
+    }
   }
   if (!existsSync(targetLibPath)) {
     throw new Error(`OpenTUI native library does not exist at ${JSON.stringify(targetLibPath)}`)

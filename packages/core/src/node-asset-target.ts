@@ -1,5 +1,5 @@
 export type NodeAssetTarget = {
-  readonly platform: "darwin" | "linux" | "win32"
+  readonly platform: "darwin" | "linux" | "win32" | "android"
   readonly arch: "arm64" | "x64"
   readonly libc?: "glibc" | "musl"
 }
@@ -14,6 +14,8 @@ const NATIVE_FILE_NAMES = {
   darwin: "libopentui.dylib",
   linux: "libopentui.so",
   win32: "opentui.dll",
+  // Android loads shared objects, so the Bionic build is a .so too.
+  android: "libopentui.so",
 } as const
 
 export function getNativeAssetDescriptor(target: NodeAssetTarget): NativeAssetDescriptor {
@@ -44,6 +46,8 @@ export function getCurrentNodeAssetTarget(): NodeAssetTarget {
     throw new Error(`On Linux, OPENTUI_LIBC must be unset, empty, "glibc", or "musl", got ${JSON.stringify(libc)}`)
   }
 
+  // Bun on Termux reports android/arm64. Bionic is the only libc there, so no
+  // glibc/musl choice applies and OPENTUI_LIBC stays unset.
   return {
     platform: process.platform as NodeAssetTarget["platform"],
     arch: process.arch as NodeAssetTarget["arch"],

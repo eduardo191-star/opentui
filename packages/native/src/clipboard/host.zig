@@ -102,9 +102,13 @@ extern "c" fn pthread_mach_thread_np(thread: std.c.pthread_t) std.c.mach_port_t;
 extern "c" fn pthread_tryjoin_np(thread: std.Thread.Handle, result: ?*?*anyopaque) c_int;
 extern "c" fn pthread_peekjoin_np(thread: std.Thread.Handle, result: ?*?*anyopaque) c_int;
 
+// Android reports os.tag == .linux but has no X11/Wayland clipboard and no
+// pthread_tryjoin_np before API 27, so every Linux-only path checks this too.
+const is_bionic = builtin.abi.isAndroid();
+
 fn tryJoinThread(thread: std.Thread) bool {
     return switch (builtin.os.tag) {
-        .linux => switch (pthread_tryjoin_np(thread.getHandle(), null)) {
+        .linux => if (is_bionic) false else switch (pthread_tryjoin_np(thread.getHandle(), null)) {
             0 => true,
             @backingInt(std.posix.E.BUSY) => false,
             else => false,
@@ -742,7 +746,7 @@ pub const Service = struct {
         for (service.operations.items) |operation| {
             _ = operation.requestCancel();
         }
-        if (comptime builtin.os.tag == .linux) {
+        if (comptime builtin.os.tag == .linux and !is_bionic) {
             if (service.x11) |x11| x11.requestShutdown();
             if (service.wayland) |wayland| wayland.releaseProviders();
             if (service.x11) |x11| x11.releaseProviders();
@@ -774,7 +778,7 @@ pub const Service = struct {
                 service.platform_thread = null;
             }
         }
-        if (comptime builtin.os.tag == .linux) {
+        if (comptime builtin.os.tag == .linux and !is_bionic) {
             if (service.x11) |x11| if (!x11.shutdownReady()) return .pending;
         }
         return .ready;
@@ -789,7 +793,7 @@ pub const Service = struct {
         }
         service.operations.deinit(service.allocator);
         service.platform_queue.deinit(service.allocator);
-        if (comptime builtin.os.tag == .linux) {
+        if (comptime builtin.os.tag == .linux and !is_bionic) {
             if (service.wayland) |wayland| {
                 wayland.deinit();
                 service.allocator.destroy(wayland);

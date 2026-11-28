@@ -1,6 +1,12 @@
 #define MINIAUDIO_IMPLEMENTATION
 
-#if defined(__linux__)
+// Android/Termux is not plain Linux: ALSA and PulseAudio do not exist on the
+// device, so miniaudio must use the Bionic audio APIs instead.
+#if defined(__ANDROID__)
+#define MA_ENABLE_ONLY_SPECIFIC_BACKENDS
+#define MA_ENABLE_AAUDIO
+#define MA_ENABLE_OPENSL
+#elif defined(__linux__)
 #define MA_ENABLE_ONLY_SPECIFIC_BACKENDS
 #define MA_ENABLE_ALSA
 #define MA_ENABLE_PULSEAUDIO

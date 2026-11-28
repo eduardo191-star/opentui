@@ -28,6 +28,7 @@
     "test:branch-cov": "bun scripts/branch-cov.ts",
     "prepare:native": "cd ../native && bun run prepare:zig",
     "build:native": "bun run prepare:native && bun scripts/build.ts --native",
+    "build:native:android": "bun run prepare:native && bun scripts/build.ts --native --android",
     "build:native:dev": "bun run prepare:native && bun scripts/build.ts --native --dev",
     "vendor:update:images": "cd ../native && sh src/vendor/update.sh",
     "vendor:update:zig": "cd ../native && sh src/vendor/update-zig-deps.sh",

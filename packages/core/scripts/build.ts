@@ -5,7 +5,7 @@ import { ModuleKind, ScriptTarget, transpileModule } from "typescript"
 import { fileURLToPath } from "url"
 import process from "process"
 import path from "path"
-import { variants, zigOutputName, type Variant } from "./variants"
+import { androidVariants, variants, zigOutputName, type Variant } from "./variants"
 import { fnv1a64 } from "./native-abi-rust"
 import { separateNativeSymbols } from "./native-symbols"
 
@@ -55,6 +55,7 @@ const isDev = args.includes("--dev")
 const buildAll = args.includes("--all") // Build for all platforms
 const gpaSafeStats = args.includes("--gpa-safe-stats")
 const skipZig = args.includes("--skip-zig")
+const buildAndroid = args.includes("--android") // Android/Bionic targets (needs NDK sysroot)
 const skipSymbols = args.includes("--skip-symbols")
 
 const getHostVariant = (): Variant => {
@@ -189,12 +190,20 @@ if (buildNative) {
     rootDir,
     "Error: Native ABI metadata is stale",
   )
-  console.log(`Building native ${isDev ? "dev" : "prod"} binaries${buildAll ? " for all platforms" : ""}...`)
+  console.log(
+    `Building native ${isDev ? "dev" : "prod"} binaries${buildAll ? " for all platforms" : buildAndroid ? " for Android" : ""}...`,
+  )
 
   const zigArgs = ["build", `-Doptimize=${isDev ? "Debug" : "ReleaseFast"}`]
   if (buildAll) {
     // Release builds must never fall back to building without video.
     zigArgs.push("-Dall", "-Drequire-video")
+  }
+  if (buildAndroid) {
+    // Bionic targets need the NDK sysroot, so they are opt-in and never part
+    // of -Dall. Video is left off: FFmpeg prefixes are host-built and the
+    // Android release ships without it rather than failing the build.
+    zigArgs.push("-Dandroid", "-Dvideo=false")
   }
   if (gpaSafeStats) {
     zigArgs.push("-Dgpa-safe-stats=true")
@@ -206,7 +215,7 @@ if (buildNative) {
     runCommand("zig", zigArgs, nativeRoot, "Error: Zig build failed")
   }
 
-  const variantsToPackage = buildAll ? variants : [getHostVariant()]
+  const variantsToPackage = buildAll ? variants : buildAndroid ? androidVariants : [getHostVariant()]
 
   for (const { platform, arch, abi } of variantsToPackage) {
     const nativeName = `${packageJson.name}-${platform}-${arch}${abi ? `-${abi}` : ""}`

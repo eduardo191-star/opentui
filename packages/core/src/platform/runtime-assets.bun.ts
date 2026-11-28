@@ -74,6 +74,17 @@ export async function resolveNativeLibraryPath(): Promise<string> {
     }
   }
 
+  // Android/Termux: Bun reports android/arm64. Bionic has no glibc/musl split,
+  // so the only choice is the ABI's own package.
+  if (process.platform === "android") {
+    if (process.arch === "arm64") {
+      return ((await import("@opentui/core-android-arm64" as string)) as NativePackageModule).default
+    }
+    if (process.arch === "x64") {
+      return ((await import("@opentui/core-android-x64" as string)) as NativePackageModule).default
+    }
+  }
+
   if (process.platform === "win32") {
     if (process.arch === "x64") {
       return ((await import("@opentui/core-win32-x64" as string)) as NativePackageModule).default

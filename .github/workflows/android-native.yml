@@ -1,0 +1,141 @@
+name: android-native
+
+# Builds the Bionic (Android/Termux) native libraries for this fork.
+#
+# Pipeline:
+#   1. command-line-tools zip is downloaded and unpacked → sdkmanager
+#   2. sdkmanager installs platform-tools, platforms;android-N, ndk, cmake
+#   3. Zig 0.17.1 (arm64 host build) compiles packages/native for
+#      aarch64-linux-android and x86_64-linux-android against the NDK sysroot
+#   4. packages/core is built into dist/ and the native packages are packaged
+#      as npm-style tarballs + zip artifacts
+#
+# The NDK is used for its sysroot only (headers + bionic stub libraries are
+# architecture-neutral data): the compiling compiler is Zig, so this runs on
+# aarch64 runners where NDK's bundled x86_64 clang cannot execute.
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_level:
+        description: "Android API level (platform + NDK target)"
+        default: "24"
+      ndk_version:
+        description: "NDK package version installed by sdkmanager"
+        default: "27.2.12479018"
+      publish_release:
+        description: "Attach the artifacts to a GitHub release"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - "packages/native/**"
+      - "packages/core/**"
+      - "termux/**"
+      - ".github/workflows/android-native.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-native-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ZIG_VERSION: "0.17.1"
+  ANDROID_API_LEVEL: ${{ inputs.api_level || '24' }}
+  ANDROID_NDK_VERSION: ${{ inputs.ndk_version || '27.2.12479018' }}
+  ANDROID_CMAKE_VERSION: "3.22.1"
+  ANDROID_SDK_ROOT: ${{ github.workspace }}/.android-sdk
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+
+      - name: Setup Zig
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            aarch64|arm64)
+              file="zig-aarch64-linux-${ZIG_VERSION}.tar.xz"
+              sha="a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795"
+              ;;
+            x86_64|amd64)
+              file="zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+              sha="3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a"
+              ;;
+            *)
+              echo "::error::unsupported host architecture $(uname -m)"
+              exit 1
+              ;;
+          esac
+          dir="$RUNNER_TEMP/zig"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 --connect-timeout 15 --max-time 600 \
+            -o "$dir/$file" "https://ziglang.org/download/${ZIG_VERSION}/${file}"
+          echo "${sha}  $dir/$file" | sha256sum -c -
+          tar -xJf "$dir/$file" -C "$dir"
+          echo "$dir/${file%.tar.xz}" >> "$GITHUB_PATH"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install SDK, NDK and CMake via sdkmanager
+        shell: bash
+        run: bash termux/ci/android-sdk.sh
+
+      - name: Verify toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          zig version
+          bun --version
+          echo "sysroot=$ANDROID_NDK_SYSROOT"
+          test -f "$ANDROID_NDK_SYSROOT/usr/lib/aarch64-linux-android/libc.so"
+          test -d "$ANDROID_NDK_SYSROOT/usr/lib/x86_64-linux-android"
+          "$ANDROID_SDK_ROOT/cmake/${ANDROID_CMAKE_VERSION}/bin/cmake" --version
+
+      - name: Install workspace dependencies
+        run: bun install
+
+      - name: Build Android native libraries
+        env:
+          ANDROID_NDK_SYSROOT: ${{ env.ANDROID_NDK_SYSROOT }}
+        run: |
+          cd packages/core
+          bun run build:native:android
+          bun run build:lib
+
+      - name: Package native artifacts
+        shell: bash
+        run: bash termux/ci/package-android.sh
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: opentui-android-${{ github.sha }}
+          path: artifacts/android/**
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish release
+        if: ${{ inputs.publish_release }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="android-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+          gh release create "$tag" artifacts/android/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$tag — Bionic native libraries" \
+            --notes "Android/Bionic aarch64 + x86_64 native libraries for @opentui/core (NDK $ANDROID_NDK_VERSION, API $ANDROID_API_LEVEL)."

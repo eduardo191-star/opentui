@@ -55,7 +55,9 @@ export function separateNativeSymbols(options: SymbolOptions) {
   let binaryIdentity: string
   let identityKind: string
 
-  if (platform === "linux") {
+  if (platform === "linux" || platform === "android") {
+    // Android libraries are plain ELF too: the Bionic build uses the same
+    // readelf/objcopy split, only the target name differs.
     const elf = (...args: string[]) => run(tool("readelf"), args)
     const sections = elf("-SW", binary)
     if (!sections.includes(".debug_info")) throw new Error(`No release DWARF in ${binary}`)

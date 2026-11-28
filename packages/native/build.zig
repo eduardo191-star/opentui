@@ -22,6 +22,62 @@ const SUPPORTED_TARGETS = [_]SupportedTarget{
     .{ .zig_target = "aarch64-windows-gnu", .output_name = "aarch64-windows", .description = "Windows aarch64" },
 };
 
+// Android targets are built explicitly, never by -Dall: they need the NDK
+// sysroot, and a plain glibc/musl release must not start requiring it.
+//
+// Zig 0.17.1 ships no Bionic libc, so an android target fails with "unable to
+// provide libc". ANDROID_NDK_SYSROOT points at the NDK's sysroot; buildTarget
+// turns it into the libc.txt Zig's setLibCFile() expects. Only the NDK's
+// headers and bionic stub libraries are used (architecture-neutral data), so
+// this works from an aarch64 host where NDK's x86_64 clang could not run.
+const ANDROID_TARGETS = [_]SupportedTarget{
+    .{ .zig_target = "aarch64-linux-android", .output_name = "aarch64-linux-android", .description = "Android aarch64 (Bionic, NDK)" },
+    .{ .zig_target = "x86_64-linux-android", .output_name = "x86_64-linux-android", .description = "Android x86_64 (Bionic, NDK)" },
+};
+
+fn isAndroidTarget(target: std.Build.ResolvedTarget) bool {
+    return target.result.abi.isAndroid();
+}
+
+fn androidApiLevel(b: *std.Build, query: std.Target.Query) u32 {
+    if (query.android_api_level) |level| return level;
+    if (b.graph.environ_map.get("ANDROID_API_LEVEL")) |level| {
+        return std.fmt.parseUnsigned(u32, level, 10) catch 24;
+    }
+    return 24;
+}
+
+/// Writes the libc.txt that describes the NDK sysroot for one Android ABI.
+fn androidLibCFile(b: *std.Build, query: std.Target.Query) !std.Build.LazyPath {
+    const sysroot = b.graph.environ_map.get("ANDROID_NDK_SYSROOT") orelse {
+        std.debug.print(
+            "error: ANDROID_NDK_SYSROOT is not set. Point it at the NDK sysroot " ++
+                "(<ndk>/toolchains/llvm/prebuilt/<host>/sysroot) to build Android targets.\n",
+            .{},
+        );
+        return error.MissingAndroidNDK;
+    };
+
+    const abi_dir = switch (query.cpu_arch orelse .aarch64) {
+        .aarch64 => "aarch64-linux-android",
+        .x86_64 => "x86_64-linux-android",
+        else => return error.UnsupportedAndroidArch,
+    };
+    const include_dir = b.pathJoin(&.{ sysroot, "usr", "include" });
+    const sys_include_dir = b.pathJoin(&.{ sysroot, "usr", "include", abi_dir });
+    const crt_dir = b.pathJoin(&.{ sysroot, "usr", "lib", abi_dir });
+
+    return b.addWriteFiles().add("android-libc.txt", b.fmt(
+        \\# Generated for Android/Bionic from the NDK sysroot.
+        \\include_dir={s}
+        \\sys_include_dir={s}
+        \\crt_dir={s}
+        \\cc_dir={s}
+        \\darwin_sdk_dir=
+        \\
+    , .{ include_dir, sys_include_dir, crt_dir, crt_dir }));
+}
+
 const DEFAULT_MACOS_SDK_PATH = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk";
 
 const LIB_NAME = "opentui";
@@ -447,6 +503,17 @@ fn addNativeAudioDependencies(
     addImageShim(b, module, target, macos_sdk_path);
     addVideoDependencies(b, module, target, macos_sdk_path);
 
+    if (isAndroidTarget(target)) {
+        // Bionic folds pthread/dl into libc; its NDK stubs keep the names.
+        // AAudio is loaded through dlopen, so only the standard stubs are
+        // linked, plus liblog for the OpenSL path's diagnostics.
+        module.linkSystemLibrary("pthread", .{});
+        module.linkSystemLibrary("m", .{});
+        module.linkSystemLibrary("dl", .{});
+        module.linkSystemLibrary("log", .{});
+        return;
+    }
+
     switch (target.result.os.tag) {
         .macos => addMacOSSystemLibraries(b, module, macos_sdk_path.?),
         .linux => {
@@ -466,7 +533,23 @@ fn addYogaDependencies(b: *std.Build, module: *std.Build.Module, test_allocator:
     // libc++'s float.h then skips the full include, so Yoga's FLT_MAX is missing.
     if (module.resolved_target.?.result.os.tag == .macos) flags = appendCFlags(b, flags, &.{"-DFLT_MAX=__FLT_MAX__"});
 
-    module.link_libcpp = true;
+    if (module.resolved_target.?.result.abi.isAndroid()) {
+        // Zig bundles libc++ sources but cannot build them for Bionic, so Yoga
+        // links the NDK's static libc++ instead and the .so stays self-contained
+        // (no libc++_shared.so dependency to ship beside it).
+        if (b.graph.environ_map.get("ANDROID_NDK_SYSROOT")) |sysroot| {
+            const abi_dir = switch (module.resolved_target.?.result.cpu.arch) {
+                .aarch64 => "aarch64-linux-android",
+                .x86_64 => "x86_64-linux-android",
+                else => unreachable,
+            };
+            module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ sysroot, "usr", "lib", abi_dir }) });
+            module.linkSystemLibrary("c++_static", .{});
+            module.linkSystemLibrary("c++abi", .{});
+        }
+    } else {
+        module.link_libcpp = true;
+    }
     module.addIncludePath(yoga_dep.path(""));
     module.addCSourceFiles(.{
         .root = yoga_dep.path(""),
@@ -614,6 +697,7 @@ pub fn build(b: *std.Build) void {
     const debug_use_llvm = b.option(bool, "debug-llvm", "Use LLVM backend for debug/test artifacts");
     const target_option = b.option([]const u8, "library-target", "Build static/shared libraries for a specific target (e.g., 'x86_64-linux-gnu.2.17').");
     const build_all = b.option(bool, "all", "Build for all supported targets") orelse false;
+    const android_targets = b.option(bool, "android", "Build the Android/Bionic targets (requires ANDROID_NDK_SYSROOT)") orelse false;
     const gpa_safe_stats = b.option(bool, "gpa-safe-stats", "Enable GPA safety checks for trustworthy allocator stats") orelse false;
     require_video = b.option(bool, "require-video", "Fail when a target's FFmpeg prefix is missing instead of building without video") orelse false;
     video_enabled = b.option(bool, "video", "Enable FFmpeg video decoding when available") orelse true;
@@ -647,6 +731,22 @@ pub fn build(b: *std.Build) void {
             std.debug.print("Error building all targets: {}\n", .{err});
             std.process.exit(1);
         };
+    } else if (android_targets) {
+        // -Dandroid builds the Bionic variants, which need ANDROID_NDK_SYSROOT.
+        for (ANDROID_TARGETS) |supported_target| {
+            buildTarget(
+                b,
+                supported_target.zig_target,
+                supported_target.output_name,
+                supported_target.description,
+                optimize,
+                build_options,
+                macos_sdk_path,
+            ) catch |err| {
+                std.debug.print("Error building Android target '{s}': {}\n", .{ supported_target.zig_target, err });
+                std.process.exit(1);
+            };
+        }
     } else {
         // Build for native target only (default)
         buildNativeTarget(b, optimize, build_options, macos_sdk_path) catch |err| {
@@ -731,7 +831,7 @@ pub fn build(b: *std.Build) void {
         })
     else
         native_target;
-    for (createLibraries(b, abi_target, .debug, build_options, macos_sdk_path)) |lib| {
+    for (createLibraries(b, abi_target, .debug, build_options, macos_sdk_path, null)) |lib| {
         const fixture_module = b.createModule(.{
             .target = abi_target,
             .optimize = .debug,
@@ -927,7 +1027,12 @@ fn buildTarget(
     build_options: *std.Build.Step.Options,
     macos_sdk_path: ?[]const u8,
 ) !void {
-    const target_query = try std.Target.Query.parse(.{ .arch_os_abi = zig_target });
+    var target_query = try std.Target.Query.parse(.{ .arch_os_abi = zig_target });
+    // The NDK sysroot holds one stub set per API level; without an explicit
+    // level Zig targets the default (android.29) and mixes stubs.
+    if (target_query.android_api_level == null and std.mem.indexOf(u8, zig_target, "-android") != null) {
+        target_query.android_api_level = androidApiLevel(b, target_query);
+    }
     const target = b.resolveTargetQuery(target_query);
 
     if (target.result.os.tag == .macos and macos_sdk_path == null) {
@@ -938,9 +1043,20 @@ fn buildTarget(
     const install_path = try std.fmt.allocPrint(b.allocator, "../lib/{s}", .{output_name});
     const build_step_name = try std.fmt.allocPrint(b.allocator, "build-{s}", .{output_name});
     const build_step = b.step(build_step_name, try std.fmt.allocPrint(b.allocator, "Build for {s}", .{description}));
-    for (createLibraries(b, target, optimize, build_options, macos_sdk_path)) |lib| {
+
+    // Android needs the NDK sysroot described as a libc.txt; without it Zig
+    // refuses the target outright ("unable to provide libc").
+    const android_libc: ?std.Build.LazyPath = if (isAndroidTarget(target))
+        try androidLibCFile(b, target_query)
+    else
+        null;
+
+    for (createLibraries(b, target, optimize, build_options, macos_sdk_path, android_libc)) |lib| {
         const windows = target.result.os.tag == .windows;
-        if (lib.isStaticLibrary() and (windows or target.result.os.tag == .linux)) {
+        const android = isAndroidTarget(target);
+        // Android ships libc++_static.a in the NDK sysroot, so the archive is
+        // left alone; Linux has no system libc++ and bundles Zig's instead.
+        if (lib.isStaticLibrary() and (windows or (target.result.os.tag == .linux and !android))) {
             // Linux has no system libc++ to count on, so the archive carries Zig's. MSVC has none of MinGW's
             // runtime, so the Windows archive carries what of it MSVC lacks. The shared library installs the header.
             const run = b.addRunArtifact(bundleTool(b, windows));
@@ -995,6 +1111,7 @@ fn createLibraries(
     optimize: std.lang.Optimize,
     build_options: *std.Build.Step.Options,
     macos_sdk_path: ?[]const u8,
+    android_libc: ?std.Build.LazyPath,
 ) [2]*std.Build.Step.Compile {
     const module = b.createModule(.{
         .root_source_file = b.path(ROOT_SOURCE_FILE),
@@ -1014,6 +1131,7 @@ fn createLibraries(
         .linkage = .dynamic,
     });
     if (target.result.os.tag == .linux and optimize != .debug) shared.build_id = .sha1;
+    if (android_libc) |libc_file| shared.setLibCFile(libc_file);
     // Zig's default DLL entry skips the MinGW CRT startup, so CRT state such as
     // the DLL atexit table would stay uninitialized. MinGW's strtod registers
     // there, and both the Zig code and FFmpeg call it, so this applies with or

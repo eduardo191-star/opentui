@@ -65,7 +65,13 @@ fn androidLibCFile(b: *std.Build, query: std.Target.Query) !std.Build.LazyPath {
     };
     const include_dir = b.pathJoin(&.{ sysroot, "usr", "include" });
     const sys_include_dir = b.pathJoin(&.{ sysroot, "usr", "include", abi_dir });
-    const crt_dir = b.pathJoin(&.{ sysroot, "usr", "lib", abi_dir });
+    const abi_lib_dir = b.pathJoin(&.{ sysroot, "usr", "lib", abi_dir });
+    // NDK r23+ keeps the bionic stubs per API level
+    // (usr/lib/<abi>/<api>/libc.so); older releases and the Termux prefix keep
+    // them directly under the ABI directory.
+    const api = androidApiLevel(b, query);
+    const api_lib_dir = b.pathJoin(&.{ abi_lib_dir, b.fmt("{d}", .{api}) });
+    const crt_dir = if (dirExists(api_lib_dir)) api_lib_dir else abi_lib_dir;
 
     return b.addWriteFiles().add("android-libc.txt", b.fmt(
         \\# Generated for Android/Bionic from the NDK sysroot.
@@ -76,6 +82,12 @@ fn androidLibCFile(b: *std.Build, query: std.Target.Query) !std.Build.LazyPath {
         \\darwin_sdk_dir=
         \\
     , .{ include_dir, sys_include_dir, crt_dir, crt_dir }));
+}
+
+fn dirExists(path: []const u8) bool {
+    var dir = std.fs.openDirAbsolute(path, .{}) catch return false;
+    dir.close();
+    return true;
 }
 
 const DEFAULT_MACOS_SDK_PATH = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk";

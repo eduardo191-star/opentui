@@ -100,7 +100,7 @@ jobs:
           zig version
           bun --version
           echo "sysroot=$ANDROID_NDK_SYSROOT"
-          test -f "$ANDROID_NDK_SYSROOT/usr/lib/aarch64-linux-android/libc.so"
+          test -f "$ANDROID_NDK_SYSROOT/usr/lib/aarch64-linux-android/${ANDROID_API_LEVEL}/libc.so" || test -f "$ANDROID_NDK_SYSROOT/usr/lib/aarch64-linux-android/libc.so"
           test -d "$ANDROID_NDK_SYSROOT/usr/lib/x86_64-linux-android"
           "$ANDROID_SDK_ROOT/cmake/${ANDROID_CMAKE_VERSION}/bin/cmake" --version
 

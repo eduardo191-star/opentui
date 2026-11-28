@@ -21,12 +21,31 @@ function run(command: string, args: string[], cwd?: string): string {
 
 // Cross-target ELF/COFF tools on macOS come from Homebrew LLVM. Native Linux
 // builds use binutils, so local development needs no additional toolchain.
-function tool(name: string): string {
-  return process.env.LLVM_BIN
-    ? join(process.env.LLVM_BIN, `llvm-${name}`)
-    : process.platform === "win32"
-      ? `llvm-${name}`
-      : name
+// binutils is built for one machine, though: GNU objcopy only parses the ELF
+// format it was configured for, so an arm64 host cannot strip an x86_64
+// library (readelf still works, which is why only objcopy complained). When
+// the target differs from the host, or LLVM_BIN is set, use LLVM's objcopy,
+// nm and readelf, which are machine independent for ELF.
+function hostArch(): "arm64" | "x64" {
+  return process.arch === "arm64" ? "arm64" : "x64"
+}
+
+function tool(name: string, arch?: "arm64" | "x64"): string {
+  if (process.env.LLVM_BIN) return join(process.env.LLVM_BIN, `llvm-${name}`)
+  if (process.platform === "win32") return `llvm-${name}`
+  if (arch !== undefined && arch !== hostArch()) return `llvm-${name}`
+  return name
+}
+
+/**
+ * The architecture an ELF/COFF target was compiled for, read from the Zig
+ * output name (aarch64-linux-android, x86_64-linux-musl, ...). Undefined for
+ * names no rule matches, which then keeps the host tools.
+ */
+function archOfTarget(target: string): "arm64" | "x64" | undefined {
+  if (target.startsWith("aarch64") || target.startsWith("arm64")) return "arm64"
+  if (target.startsWith("x86_64") || target.startsWith("x64")) return "x64"
+  return undefined
 }
 
 function requireMatch(text: string, pattern: RegExp, description: string): string {
@@ -58,16 +77,19 @@ export function separateNativeSymbols(options: SymbolOptions) {
   if (platform === "linux" || platform === "android") {
     // Android libraries are plain ELF too: the Bionic build uses the same
     // readelf/objcopy split, only the target name differs.
-    const elf = (...args: string[]) => run(tool("readelf"), args)
+    // A cross-arch target must not use the host binutils: GNU objcopy only
+    // parses the ELF format it was configured for.
+    const arch = archOfTarget(target)
+    const elf = (...args: string[]) => run(tool("readelf", arch), args)
     const sections = elf("-SW", binary)
     if (!sections.includes(".debug_info")) throw new Error(`No release DWARF in ${binary}`)
     binaryIdentity = requireMatch(elf("-n", binary), /Build ID:\s*([a-f0-9]+)/i, "ELF build ID")
     identityKind = "elf-build-id"
-    const exports = run(tool("nm"), ["-D", "--defined-only", binary])
+    const exports = run(tool("nm", arch), ["-D", "--defined-only", binary])
     const debug = join(symbolsDir, `${basename(binary)}.debug`)
-    run(tool("objcopy"), ["--only-keep-debug", binary, debug])
-    run(tool("objcopy"), ["--strip-unneeded", binary])
-    run(tool("objcopy"), [`--add-gnu-debuglink=${debug}`, binary])
+    run(tool("objcopy", arch), ["--only-keep-debug", binary, debug])
+    run(tool("objcopy", arch), ["--strip-unneeded", binary])
+    run(tool("objcopy", arch), [`--add-gnu-debuglink=${debug}`, binary])
     if (
       binaryIdentity !== requireMatch(elf("-n", debug), /Build ID:\s*([a-f0-9]+)/i, "debug build ID") ||
       binaryIdentity !== requireMatch(elf("-n", binary), /Build ID:\s*([a-f0-9]+)/i, "stripped build ID")
@@ -78,7 +100,7 @@ export function separateNativeSymbols(options: SymbolOptions) {
     if (/\s\.(?:z)?debug(?:_|\s)|\s\.symtab\s/.test(stripped) || !stripped.includes(".gnu_debuglink")) {
       throw new Error("ELF distribution copy was not stripped/debug-linked")
     }
-    if (exports !== run(tool("nm"), ["-D", "--defined-only", binary])) throw new Error("ELF exports changed")
+    if (exports !== run(tool("nm", arch), ["-D", "--defined-only", binary])) throw new Error("ELF exports changed")
     if (sections.includes(".eh_frame") && !stripped.includes(".eh_frame")) throw new Error("ELF unwind data lost")
   } else if (platform === "darwin") {
     const uuid = (path: string) =>

@@ -118,6 +118,22 @@ jobs:
       - name: Install workspace dependencies
         run: bun install
 
+      - name: Install LLVM symbol tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          # binutils' objcopy only parses the ELF format it was built for, and
+          # the NDK's prebuilt llvm-* binaries are x86_64 and cannot run on an
+          # arm64 host. The distro's LLVM is native and multi-target.
+          if ! command -v llvm-objcopy >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq llvm
+          fi
+          llvm_bin="$(dirname "$(command -v llvm-objcopy)")"
+          echo "LLVM_BIN=$llvm_bin" >> "$GITHUB_ENV"
+          llvm-objcopy --version | head -1
+          llvm-readelf --version | head -1
+
       - name: Build Android native libraries
         env:
           ANDROID_NDK_SYSROOT: ${{ env.ANDROID_NDK_SYSROOT }}

@@ -57,8 +57,16 @@ PKGS=(
   "cmake;$CMAKE_VERSION"
 )
 
-yes | "$SDKMANAGER_DIR/bin/sdkmanager" --sdk_root="$SDK_ROOT" --licenses >/dev/null
-"$SDKMANAGER_DIR/bin/sdkmanager" --sdk_root="$SDK_ROOT" "${PKGS[@]}"
+# sdkmanager exits early once every licence is accepted, so `yes` dies of
+# SIGPIPE and pipefail turns that into a failure. Accept the licences without
+# a pipeline: feed the newlines from a file instead.
+printf 'y\ny\ny\ny\ny\ny\ny\ny\ny\ny\n' > "$SDK_ROOT/licenses/answers.txt"
+"$SDKMANAGER_DIR/bin/sdkmanager" --sdk_root="$SDK_ROOT" --licenses \
+  < "$SDK_ROOT/licenses/answers.txt" >/dev/null 2>&1 || true
+rm -f "$SDK_ROOT/licenses/answers.txt"
+
+"$SDKMANAGER_DIR/bin/sdkmanager" --sdk_root="$SDK_ROOT" "${PKGS[@]}" \
+  < /dev/null
 
 NDK_HOME="$SDK_ROOT/ndk/$NDK_VERSION"
 SYSROOT=""

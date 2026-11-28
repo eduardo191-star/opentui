@@ -520,6 +520,10 @@ fn addNativeAudioDependencies(
         // Bionic folds pthread into libc and ships no libpthread stub. The
         // remaining stubs (m, dl, log) live in the per-API directory, so that
         // path is added explicitly: Zig only searched the ABI root.
+        module.addCSourceFile(.{
+            .file = b.path("src/android-heap-tag.c"),
+            .flags = &.{"-std=c99"},
+        });
         if (b.graph.environ_map.get("ANDROID_NDK_SYSROOT")) |sysroot| {
             const abi_dir = switch (target.result.cpu.arch) {
                 .aarch64 => "aarch64-linux-android",

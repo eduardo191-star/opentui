@@ -134,9 +134,14 @@ function buildZlib(target: Target, cc: string, prefix: string): void {
     return object
   })
   run("zig", ["ar", "rcs", join(prefix, "lib", "libz.a"), ...objects])
-  for (const header of ["zlib.h", "zconf.h"]) {
-    writeFileSync(join(prefix, "include", header), readFileSync(join(zlibSource, header)))
-  }
+  // zconf.h is copied unconfigured, so HAVE_STDARG_H is undefined and FFmpeg's
+  // -Wundef build reports `#if HAVE_STDARG_H-0`. zlib's configure normally
+  // writes this define into zconf.h; do the same here.
+  writeFileSync(join(prefix, "include", "zlib.h"), readFileSync(join(zlibSource, "zlib.h")))
+  writeFileSync(
+    join(prefix, "include", "zconf.h"),
+    "#ifndef HAVE_STDARG_H\n#define HAVE_STDARG_H 1\n#endif\n" + readFileSync(join(zlibSource, "zconf.h"), "utf8"),
+  )
 }
 
 // The library target and the test target: Linux tests link musl executables (see build.zig).
@@ -243,6 +248,16 @@ function buildTarget(target: Target): void {
       configPath,
       readFileSync(configPath, "utf8").replace("#define HAVE_SYSCTL 1", "#define HAVE_SYSCTL 0"),
     )
+  }
+  // aac_ac3_parser.c leaves bit_rate uninitialized on the AAC branch; initialise
+  // it at the declaration so the compiler warning goes away at the source
+  // instead of being suppressed.
+  const ac3Parser = join(source, "libavcodec", "aac_ac3_parser.c")
+  if (existsSync(ac3Parser)) {
+    const text = readFileSync(ac3Parser, "utf8")
+    if (text.includes("        int bit_rate;\n")) {
+      writeFileSync(ac3Parser, text.replace("        int bit_rate;\n", "        int bit_rate = 0;\n"))
+    }
   }
   run("make", [`-j${Math.max(1, availableParallelism())}`], build)
   run("make", ["install"], build)

@@ -30,7 +30,11 @@ pack() {
   ( cd "$dir" && npm pack --pack-destination "$OUT" >/dev/null )
   local tgz
   tgz="$(ls -t "$OUT"/*.tgz | head -1)"
-  mv "$tgz" "$OUT/$dest"
+  # npm already writes `<name>-<version>.tgz`, so when dest matches that name
+  # the rename is a no-op and `mv` fails with "are the same file".
+  if [ "$tgz" != "$OUT/$dest" ]; then
+    mv "$tgz" "$OUT/$dest"
+  fi
   echo "  packaged $dest"
 }
 

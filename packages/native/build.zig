@@ -71,7 +71,7 @@ fn androidLibCFile(b: *std.Build, query: std.Target.Query) !std.Build.LazyPath {
     // them directly under the ABI directory.
     const api = androidApiLevel(b, query);
     const api_lib_dir = b.pathJoin(&.{ abi_lib_dir, b.fmt("{d}", .{api}) });
-    const crt_dir = if (dirExists(api_lib_dir)) api_lib_dir else abi_lib_dir;
+    const crt_dir = if (dirExists(b, api_lib_dir)) api_lib_dir else abi_lib_dir;
 
     return b.addWriteFiles().add("android-libc.txt", b.fmt(
         \\# Generated for Android/Bionic from the NDK sysroot.
@@ -84,9 +84,8 @@ fn androidLibCFile(b: *std.Build, query: std.Target.Query) !std.Build.LazyPath {
     , .{ include_dir, sys_include_dir, crt_dir, crt_dir }));
 }
 
-fn dirExists(path: []const u8) bool {
-    var dir = std.fs.openDirAbsolute(path, .{}) catch return false;
-    dir.close();
+fn dirExists(b: *std.Build, path: []const u8) bool {
+    std.Io.Dir.accessAbsolute(b.graph.io, path, .{}) catch return false;
     return true;
 }
 
